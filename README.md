@@ -27,7 +27,7 @@ cd autoresearch-flights && uv sync
 
 ## Usage
 
-Just describe what you want in natural language — Chinese or English:
+Just describe what you want in natural language — Mandarin or English:
 
 ```
 /search-flights Find cheapest TPE to PRG round-trip in early May, 50-day trip, layovers OK
@@ -54,7 +54,7 @@ The agent interprets your request, designs a search strategy, and runs 3-8 itera
 | Airline preference | EVA=BR, China Airlines=CI, STARLUX=JX, Cathay=CX, etc. |
 | Flexible dates | early May, mid June, late July, summer, winter break |
 
-The skill also understands Chinese terms natively (e.g., it knows that a request for a particular type of ticket from a particular airline means a specific booking strategy).
+The skill also understands Mandarin terms natively (e.g., it knows that a request for a particular type of ticket from a particular airline means a specific booking strategy).
 
 ### Example: Ex-origin ticket
 

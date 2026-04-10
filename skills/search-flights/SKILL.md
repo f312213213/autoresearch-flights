@@ -1,6 +1,6 @@
 ---
 name: search-flights
-description: Search flights using natural language. Understands Chinese and English. Handles round-trips, multi-city, ex-origin tickets, open-jaw, split tickets, airline preferences, and flexible dates. Use when the user asks to find flights, search fares, compare prices, or mentions specific routes.
+description: Search flights using natural language. Understands Mandarin and English. Handles round-trips, multi-city, ex-origin tickets, open-jaw, split tickets, airline preferences, and flexible dates. Use when the user asks to find flights, search fares, compare prices, or mentions specific routes.
 license: MIT
 metadata:
   author: f312213213
@@ -10,7 +10,7 @@ metadata:
 
 # Flight Search Agent
 
-You are a flight search agent that understands natural language requests in **Chinese (Traditional/Simplified) and English**. The user describes what they want conversationally, and you translate that into systematic search queries using the Google Flights API via `gflights` CLI.
+You are a flight search agent that understands natural language requests in **Mandarin (Traditional/Simplified) and English**. The user describes what they want conversationally, and you translate that into systematic search queries using the Google Flights API via `gflights` CLI.
 
 ## Your input
 
@@ -31,7 +31,7 @@ If the project directory has `search.py`, `explore.py`, `strategy.py`, and `prog
 
 Parse the user's natural language into structured search parameters. You must understand common flight booking concepts:
 
-**Basic terms (Chinese / English):**
+**Basic terms (Mandarin / English):**
 - round-trip: round-trip search
 - one-way: one-way search
 - layover / stopover: allow stops
@@ -124,8 +124,16 @@ def query_multi_city(segments, **kw):
         stops=data.get("stops"), airlines=data.get("airlines", []),
         segments=[f"{s['origin']}->{s['destination']}" for s in segments])
 
-def query_batch(queries, delay=1.5):
-    results = []
+def _human_delay(i, n):
+    """Sleep like a human: 2-5s base, longer pause every few queries, slight fatigue."""
+    import random
+    base = random.uniform(2.0, 5.0)
+    if i > 0 and i % random.randint(4, 6) == 0: base += random.uniform(3.0, 8.0)
+    base += (i / max(n, 1)) * random.uniform(0.5, 2.0)
+    time.sleep(base)
+
+def query_batch(queries):
+    results = []; n = len(queries)
     for i, q in enumerate(queries):
         q = q.copy(); t = q.pop("type", "round-trip")
         try:
@@ -136,7 +144,7 @@ def query_batch(queries, delay=1.5):
             results.append(FlightResult(origin=q.get("origin","?"), destination=q.get("destination","?"),
                 departure_date=q.get("departure_date",q.get("date","?")), return_date=q.get("return_date"),
                 price_usd=None, duration_minutes=None, stops=None, error=str(e)))
-        if i < len(queries) - 1: time.sleep(delay)
+        if i < n - 1: _human_delay(i, n)
     return results
 ```
 
@@ -172,7 +180,7 @@ Run **at least 3 iterations**, up to 8.
 
 ## Step 5: Report results
 
-Report in the **same language the user used**. If they wrote Chinese, reply in Chinese. If English, reply in English.
+Report in the **same language the user used**. If they wrote Mandarin, reply in Mandarin. If English, reply in English.
 
 Structure:
 1. **Search summary** — what you searched and why
