@@ -2,10 +2,14 @@
 
 Autonomous flight price optimizer using the autoresearch pattern (inspired by Karpathy).
 
+## Quick start
+
+Run `/search-flights` to start the autonomous search loop.
+
 ## How it works
 
 1. `program.md` — Agent instructions: constraints, strategy space, loop rules
-2. `search.py` — **IMMUTABLE** flight query wrapper (Google Flights protobuf via fast-flights)
+2. `search.py` — **IMMUTABLE** Google Flights client (wraps `gflights` CLI)
 3. `strategy.py` — **MUTABLE** experiment file. Agent modifies this each iteration
 4. `explore.py` — Runner. Executes strategy, appends to leaderboard.csv
 5. `leaderboard.csv` — Append-only results log

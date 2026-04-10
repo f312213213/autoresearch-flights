@@ -1,31 +1,17 @@
 """
-search.py — Google Flights client via reverse-engineered POST API.
+search.py — Google Flights client via gflights CLI.
 DO NOT MODIFY during agent loop.
 
-Uses the GetShoppingResults RPC endpoint with JSON payload.
-TLS fingerprint impersonation via curl_cffi to avoid bot detection.
+Shells out to `gflights` (https://github.com/f312213213/gflights) which handles
+the reverse-engineered Google Flights API, TLS fingerprinting, and response parsing.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from dataclasses import dataclass, field
-from urllib.parse import quote
-
-from curl_cffi import requests
-
-ENDPOINT = (
-    "https://www.google.com/_/FlightsFrontendUi/data/"
-    "travel.frontend.flights.FlightsFrontendService/GetShoppingResults"
-)
-
-# Seat class mapping
-SEAT_MAP = {"economy": 1, "premium_economy": 2, "business": 3, "first": 4}
-# Trip type mapping
-TRIP_MAP = {"round-trip": 1, "one-way": 2, "multi-city": 3}
-# Stops mapping: None=any, 0=nonstop only not supported in filter, use 1=nonstop, 2=1stop, 3=2stops
-STOPS_MAP = {0: 1, 1: 2, 2: 3, None: 0}
 
 
 @dataclass
@@ -37,6 +23,7 @@ class FlightLeg:
     duration_minutes: int
     airline: str
     flight_number: str
+    airline_name: str
     aircraft: str
 
 
@@ -51,259 +38,172 @@ class FlightResult:
     stops: int | None
     airlines: list[str] = field(default_factory=list)
     legs: list[FlightLeg] = field(default_factory=list)
+    segments: list[str] = field(default_factory=list)  # multi-city: ["PRG→BKK", "BKK→TPE"]
     error: str | None = None
 
 
-def _build_segment(origin: str, destination: str, date: str, max_stops: int | None = None) -> list:
-    """Build a flight segment for the request payload."""
-    stops_filter = STOPS_MAP.get(max_stops, 0)
+def _run_gflights(args: list[str]) -> dict:
+    """Run gflights CLI and return parsed JSON."""
+    cmd = ["gflights", *args, "--json"]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or f"gflights exited with {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def _parse_legs(data: dict) -> list[FlightLeg]:
+    """Parse leg data from gflights JSON."""
     return [
-        [[[origin, 0]]],       # [0] departure airports
-        [[[destination, 0]]],  # [1] arrival airports
-        None,                  # [2] time constraints
-        stops_filter,          # [3] stops filter
-        None,                  # [4] airline filter
-        None,                  # [5] MUST be None not scalar
-        date,                  # [6] travel date YYYY-MM-DD
-        None,                  # [7] max duration
-        None,                  # [8] selected flight
-        None,                  # [9] layover airports
-        None,                  # [10] MUST be None not scalar
-        None,                  # [11]
-        None,                  # [12] layover max duration
-        None,                  # [13] emissions filter
-        3,                     # [14] hardcoded
+        FlightLeg(
+            origin=leg["origin"],
+            destination=leg["destination"],
+            departure_time=leg.get("departureTime", ""),
+            arrival_time=leg.get("arrivalTime", ""),
+            duration_minutes=leg.get("durationMinutes", 0),
+            airline=leg.get("airline", ""),
+            flight_number=leg.get("flightNumber", ""),
+            airline_name=leg.get("airlineName", ""),
+            aircraft=leg.get("aircraft", ""),
+        )
+        for leg in data.get("legs", [])
     ]
 
 
-def _build_payload(
-    segments: list[list],
-    trip_type: str = "round-trip",
-    seat_class: str = "economy",
-    adults: int = 1,
-    children: int = 0,
-) -> str:
-    """Build the f.req payload for GetShoppingResults."""
-    filters = [
-        [],  # outer[0]
-        [
-            None,                       # [0]
-            None,                       # [1]
-            TRIP_MAP[trip_type],        # [2] trip type
-            None,                       # [3]
-            [],                         # [4] MUST be [] not scalar
-            SEAT_MAP[seat_class],       # [5] seat class
-            [adults, children, 0, 0],   # [6] passengers
-            None,                       # [7] max price
-            None,                       # [8]
-            None,                       # [9]
-            None,                       # [10] bags
-            None,                       # [11]
-            None,                       # [12]
-            segments,                   # [13] flight segments
-            None,                       # [14]
-            None,                       # [15]
-            None,                       # [16]
-            1,                          # [17] hardcoded
-            None, None, None, None, None, None, None, None, None, None,  # [18-27]
-            0,                          # [28] exclude basic economy
-        ],
-        2,  # sort by cheapest
-        1,  # all results
-        0,
-        1,
-    ]
-
-    # Double-encode: inner filters as JSON string inside outer [null, "<json>"]
-    filters_json = json.dumps(filters, separators=(",", ":"))
-    outer = json.dumps([None, filters_json], separators=(",", ":"))
-    return f"f.req={quote(outer)}"
-
-
-def _parse_response(text: str) -> list[dict]:
-    """Parse the GetShoppingResults response into flight dicts."""
-    cleaned = text.lstrip(")]}'\\n\n ")
-    try:
-        raw = json.loads(cleaned)
-    except json.JSONDecodeError:
-        return []
-
-    try:
-        inner = json.loads(raw[0][2])
-    except (IndexError, TypeError, json.JSONDecodeError):
-        return []
-
-    flights = []
-    for block_idx in [2, 3]:
-        try:
-            block = inner[block_idx]
-            if not block or not block[0]:
-                continue
-            for itinerary in block[0]:
-                flight = _parse_itinerary(itinerary)
-                if flight:
-                    flights.append(flight)
-        except (IndexError, TypeError):
-            continue
-
-    return flights
-
-
-def _parse_itinerary(k: list) -> dict | None:
-    """Parse a single itinerary from the response.
-
-    Structure:
-        k[0] = [carrier_code, [carrier_names], [[leg0], [leg1], ...], ...]
-        k[1] = [[None, price_usd], booking_token]
-
-    Leg fields:
-        [3]=origin, [6]=dest, [8]=dep_time [h,m], [10]=arr_time [h,m],
-        [11]=duration_min, [17]=aircraft, [20]=dep_date, [21]=arr_date,
-        [22]=[airline_code, flight_num, ?, airline_name]
-    """
-    try:
-        price = k[1][0][1]
-    except (IndexError, TypeError):
-        return None
-
-    legs = []
-    total_duration = 0
-
-    try:
-        for fl in k[0][2]:  # k[0][2] is the list of legs
-            try:
-                airline_info = fl[22] if len(fl) > 22 and fl[22] else []
-                leg = {
-                    "origin": fl[3] if len(fl) > 3 else "",
-                    "destination": fl[6] if len(fl) > 6 else "",
-                    "departure_time": fl[8] if len(fl) > 8 else [],
-                    "arrival_time": fl[10] if len(fl) > 10 else [],
-                    "duration_minutes": fl[11] if len(fl) > 11 else 0,
-                    "aircraft": fl[17] if len(fl) > 17 else "",
-                    "departure_date": fl[20] if len(fl) > 20 else [],
-                    "arrival_date": fl[21] if len(fl) > 21 else [],
-                    "airline": airline_info[0] if len(airline_info) > 0 else "",
-                    "flight_number": airline_info[1] if len(airline_info) > 1 else "",
-                    "airline_name": airline_info[3] if len(airline_info) > 3 else "",
-                }
-                legs.append(leg)
-                total_duration += leg["duration_minutes"] or 0
-            except (IndexError, TypeError):
-                continue
-    except (IndexError, TypeError):
-        pass
-
-    return {
-        "price": price,
-        "legs": legs,
-        "total_duration": total_duration,
-        "stops": max(0, len(legs) - 1),
-    }
-
-
-def _make_request(payload: str) -> str:
-    """Send request with TLS fingerprint impersonation."""
-    resp = requests.post(
-        ENDPOINT,
-        data=payload,
-        headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
-        impersonate="chrome",
-    )
-    resp.raise_for_status()
-    return resp.text
-
-
-def query_one_way(
-    origin: str,
-    destination: str,
-    date: str,
+def _build_filter_args(
     seat_class: str = "economy",
     adults: int = 1,
     max_stops: int | None = None,
-) -> FlightResult:
-    """Query a single one-way flight."""
-    segment = _build_segment(origin, destination, date, max_stops)
-    payload = _build_payload([segment], trip_type="one-way", seat_class=seat_class, adults=adults)
+    airlines: list[str] | None = None,
+    max_duration: int | None = None,
+    depart_time: str | None = None,
+    arrive_time: str | None = None,
+    layover_airports: list[str] | None = None,
+    max_layover: int | None = None,
+    max_price: int | None = None,
+    checked_bags: int | None = None,
+    carry_on: bool = False,
+    no_basic_economy: bool = False,
+    less_emissions: bool = False,
+) -> list[str]:
+    """Build common filter args for gflights CLI."""
+    args = ["--class", seat_class, "--adults", str(adults)]
+    if max_stops is not None:
+        args += ["--stops", str(max_stops)]
+    if airlines:
+        args += ["--airlines", ",".join(airlines)]
+    if max_duration is not None:
+        args += ["--max-duration", str(max_duration)]
+    if depart_time:
+        args += ["--depart", depart_time]
+    if arrive_time:
+        args += ["--arrive", arrive_time]
+    if layover_airports:
+        args += ["--layover-airports", ",".join(layover_airports)]
+    if max_layover is not None:
+        args += ["--max-layover", str(max_layover)]
+    if max_price is not None:
+        args += ["--max-price", str(max_price)]
+    if checked_bags is not None:
+        args += ["--checked-bags", str(checked_bags)]
+    if carry_on:
+        args += ["--carry-on"]
+    if no_basic_economy:
+        args += ["--no-basic-economy"]
+    if less_emissions:
+        args += ["--less-emissions"]
+    return args
 
-    try:
-        text = _make_request(payload)
-        flights = _parse_response(text)
-    except Exception as e:
-        return FlightResult(
-            origin=origin, destination=destination,
-            departure_date=date, return_date=None,
-            price_usd=None, duration_minutes=None, stops=None,
-            error=str(e),
-        )
 
-    if not flights:
-        return FlightResult(
-            origin=origin, destination=destination,
-            departure_date=date, return_date=None,
-            price_usd=None, duration_minutes=None, stops=None,
-            error="NO_RESULTS",
-        )
-
-    best = min(flights, key=lambda f: f["price"])
-    return FlightResult(
-        origin=origin, destination=destination,
-        departure_date=date, return_date=None,
-        price_usd=best["price"],
-        duration_minutes=best["total_duration"],
-        stops=best["stops"],
-        airlines=list({l["airline"] for l in best["legs"] if l["airline"]}),
-    )
-
-
-def query_round_trip(
-    origin: str,
-    destination: str,
-    departure_date: str,
-    return_date: str,
-    seat_class: str = "economy",
-    adults: int = 1,
-    max_stops: int | None = None,
-) -> FlightResult:
-    """Query a round-trip flight."""
-    seg_out = _build_segment(origin, destination, departure_date, max_stops)
-    seg_ret = _build_segment(destination, origin, return_date, max_stops)
-    payload = _build_payload(
-        [seg_out, seg_ret], trip_type="round-trip",
-        seat_class=seat_class, adults=adults,
-    )
-
-    try:
-        text = _make_request(payload)
-        flights = _parse_response(text)
-    except Exception as e:
-        return FlightResult(
-            origin=origin, destination=destination,
-            departure_date=departure_date, return_date=return_date,
-            price_usd=None, duration_minutes=None, stops=None,
-            error=str(e),
-        )
-
-    if not flights:
-        return FlightResult(
-            origin=origin, destination=destination,
-            departure_date=departure_date, return_date=return_date,
-            price_usd=None, duration_minutes=None, stops=None,
-            error="NO_RESULTS",
-        )
-
-    best = min(flights, key=lambda f: f["price"])
+def _error_result(origin: str, destination: str, departure_date: str, return_date: str | None, error: str) -> FlightResult:
     return FlightResult(
         origin=origin, destination=destination,
         departure_date=departure_date, return_date=return_date,
-        price_usd=best["price"],
-        duration_minutes=best["total_duration"],
-        stops=best["stops"],
-        airlines=list({l["airline"] for l in best["legs"] if l["airline"]}),
+        price_usd=None, duration_minutes=None, stops=None,
+        error=error,
+    )
+
+
+def query_one_way(origin: str, destination: str, date: str, **filters) -> FlightResult:
+    """Query a single one-way flight."""
+    args = [origin, destination, date] + _build_filter_args(**filters)
+    try:
+        data = _run_gflights(args)
+    except Exception as e:
+        return _error_result(origin, destination, date, None, str(e))
+
+    return FlightResult(
+        origin=origin, destination=destination,
+        departure_date=date, return_date=None,
+        price_usd=data.get("priceUsd"),
+        duration_minutes=data.get("durationMinutes"),
+        stops=data.get("stops"),
+        airlines=data.get("airlines", []),
+        legs=_parse_legs(data),
+    )
+
+
+def query_round_trip(origin: str, destination: str, departure_date: str, return_date: str, **filters) -> FlightResult:
+    """Query a round-trip flight."""
+    args = [origin, destination, departure_date, return_date] + _build_filter_args(**filters)
+    try:
+        data = _run_gflights(args)
+    except Exception as e:
+        return _error_result(origin, destination, departure_date, return_date, str(e))
+
+    return FlightResult(
+        origin=origin, destination=destination,
+        departure_date=departure_date, return_date=return_date,
+        price_usd=data.get("priceUsd"),
+        duration_minutes=data.get("durationMinutes"),
+        stops=data.get("stops"),
+        airlines=data.get("airlines", []),
+        legs=_parse_legs(data),
+    )
+
+
+def query_multi_city(segments: list[dict], **filters) -> FlightResult:
+    """Query a multi-city itinerary.
+
+    Args:
+        segments: List of dicts with keys: origin, destination, date
+                  e.g. [{"origin": "PRG", "destination": "BKK", "date": "2026-06-15"},
+                        {"origin": "BKK", "destination": "TPE", "date": "2026-06-20"}]
+        **filters: Common filter args (seat_class, adults, max_stops, etc.)
+    """
+    args = ["--multi"]
+    for seg in segments:
+        args += [seg["origin"], seg["destination"], seg["date"]]
+    args += _build_filter_args(**filters)
+
+    seg_labels = [f"{s['origin']}→{s['destination']}" for s in segments]
+    origin = segments[0]["origin"]
+    destination = segments[-1]["destination"]
+    departure_date = segments[0]["date"]
+
+    try:
+        data = _run_gflights(args)
+    except Exception as e:
+        return _error_result(origin, destination, departure_date, None, str(e))
+
+    return FlightResult(
+        origin=origin, destination=destination,
+        departure_date=departure_date, return_date=None,
+        price_usd=data.get("priceUsd"),
+        duration_minutes=data.get("durationMinutes"),
+        stops=data.get("stops"),
+        airlines=data.get("airlines", []),
+        legs=_parse_legs(data),
+        segments=seg_labels,
     )
 
 
 def query_batch(queries: list[dict], delay: float = 1.5) -> list[FlightResult]:
-    """Run a batch of queries with delay between each."""
+    """Run a batch of queries with delay between each.
+
+    Each query dict should have a 'type' key: 'one-way', 'round-trip', or 'multi-city'.
+    For multi-city, pass 'segments' instead of origin/destination/date.
+    All other keys are passed as filter args.
+    """
     results = []
     for i, q in enumerate(queries):
         q = q.copy()
@@ -311,6 +211,8 @@ def query_batch(queries: list[dict], delay: float = 1.5) -> list[FlightResult]:
         try:
             if trip_type == "one-way":
                 r = query_one_way(**q)
+            elif trip_type == "multi-city":
+                r = query_multi_city(**q)
             else:
                 r = query_round_trip(**q)
             results.append(r)

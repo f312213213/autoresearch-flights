@@ -17,10 +17,12 @@ from strategy import generate_queries
 LEADERBOARD = Path("leaderboard.csv")
 FIELDNAMES = [
     "timestamp",
+    "type",
     "origin",
     "destination",
     "departure_date",
     "return_date",
+    "segments",
     "price_usd",
     "duration_minutes",
     "stops",
@@ -51,13 +53,16 @@ def append_results(results):
     with open(LEADERBOARD, "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
         for r in results:
+            trip_type = "multi-city" if r.segments else ("one-way" if not r.return_date else "round-trip")
             writer.writerow(
                 {
                     "timestamp": datetime.now().isoformat(),
+                    "type": trip_type,
                     "origin": r.origin,
                     "destination": r.destination,
                     "departure_date": r.departure_date,
                     "return_date": r.return_date or "",
+                    "segments": " / ".join(r.segments) if r.segments else "",
                     "price_usd": r.price_usd or "",
                     "duration_minutes": r.duration_minutes or "",
                     "stops": r.stops if r.stops is not None else "",
@@ -77,7 +82,8 @@ def print_summary(results):
     if valid:
         best = min(valid, key=lambda r: r.price_usd)
         print(f"\nBest this batch:")
-        print(f"  {best.origin} → {best.destination}")
+        route = " / ".join(best.segments) if best.segments else f"{best.origin} → {best.destination}"
+        print(f"  {route}")
         print(f"  Depart: {best.departure_date}  Return: {best.return_date or 'one-way'}")
         print(f"  Price: ${best.price_usd:.0f}  Duration: {best.duration_minutes}min  Stops: {best.stops}")
         print(f"  Airlines: {best.airlines}")
