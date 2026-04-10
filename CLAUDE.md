@@ -10,9 +10,10 @@ Run `/search-flights` to start the autonomous search loop.
 
 1. `program.md` — Agent instructions: constraints, strategy space, loop rules
 2. `search.py` — **IMMUTABLE** Google Flights client (wraps `gflights` CLI)
-3. `strategy.py` — **MUTABLE** experiment file. Agent modifies this each iteration
-4. `explore.py` — Runner. Executes strategy, appends to leaderboard.csv
-5. `leaderboard.csv` — Append-only results log
+3. `strategy_template.py` — Template for strategy (committed to repo)
+4. `strategy.py` — **MUTABLE** runtime copy. Agent modifies this each iteration (gitignored)
+5. `explore.py` — Runner. Copies template to strategy.py if missing, executes it, appends to leaderboard.csv
+6. `leaderboard.csv` — Append-only results log (gitignored)
 
 ## Agent loop
 
@@ -24,6 +25,5 @@ Read program.md → modify strategy.py → run `uv run python explore.py` → ch
 
 - Never modify `search.py` or `explore.py` during the agent loop
 - Only modify `strategy.py` — specifically `generate_queries()`
-- Always append to leaderboard.csv, never truncate
-- Commit after each iteration with reasoning in the commit message
+- `strategy.py` and `leaderboard.csv` are gitignored (runtime files, not committed)
 - Rate limit: 1-2 second delay between API calls (handled by search.py)

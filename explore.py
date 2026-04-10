@@ -7,12 +7,27 @@ Usage: uv run python explore.py
 from __future__ import annotations
 
 import csv
-import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 
 from search import query_batch
-from strategy import generate_queries
+
+STRATEGY_FILE = Path("strategy.py")
+STRATEGY_TEMPLATE = Path("strategy_template.py")
+
+
+def ensure_strategy():
+    """Copy strategy_template.py to strategy.py if it doesn't exist."""
+    if not STRATEGY_FILE.exists():
+        if STRATEGY_TEMPLATE.exists():
+            shutil.copy(STRATEGY_TEMPLATE, STRATEGY_FILE)
+            print(f"Created {STRATEGY_FILE} from template. Edit it to define your queries.")
+        else:
+            raise FileNotFoundError(
+                "No strategy.py or strategy_template.py found. "
+                "Create strategy.py with a generate_queries() function."
+            )
 
 LEADERBOARD = Path("leaderboard.csv")
 FIELDNAMES = [
@@ -104,7 +119,10 @@ def print_summary(results):
 
 
 def main():
+    ensure_strategy()
     ensure_leaderboard()
+
+    from strategy import generate_queries  # noqa: E402 — deferred import, file may not exist at module load
 
     print("Generating queries from strategy.py...")
     queries = generate_queries()
